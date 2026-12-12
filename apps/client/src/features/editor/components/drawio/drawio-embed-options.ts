@@ -1,7 +1,15 @@
 import type { UrlParameters } from "react-drawio";
 
+/**
+ * Force a white diagram page background in both light and dark editor chrome,
+ * and disable adaptive colours so exports/previews stay readable.
+ */
 export const DRAWIO_EDITOR_CONFIGURATION = {
   defaultPageVisible: false,
+  defaultPageBackgroundColor: "#ffffff",
+  defaultDarkPageBackgroundColor: "#ffffff",
+  defaultAdaptiveColors: "none",
+  override: true,
 };
 
 /**
@@ -17,6 +25,13 @@ export const DRAWIO_EXPORT_OPTIONS = {
 };
 
 export const DRAWIO_PNG_FILE_NAME = "diagram.drawio.png";
+
+/** Preview / page surface behind diagrams. */
+export const DRAWIO_PREVIEW_BACKGROUND = "#ffffff";
+
+export function isPngDataUrl(dataUrl: string | null | undefined): boolean {
+  return typeof dataUrl === "string" && dataUrl.startsWith("data:image/png");
+}
 
 export type DrawioLoadExportFormat = "xmlpng" | "xmlsvg";
 

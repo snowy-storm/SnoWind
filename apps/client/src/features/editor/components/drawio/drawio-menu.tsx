@@ -35,6 +35,7 @@ import {
   DrawioLoadExportFormat,
   getDrawioLoadExportFormat,
   getDrawioUrlParameters,
+  isPngDataUrl,
   readBlobAsDataUrl,
 } from "@/features/editor/components/drawio/drawio-embed-options";
 import { uploadFile } from "@/features/page/services/page-service.ts";
@@ -195,6 +196,9 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
         attachmentId: attachment.id,
       });
 
+      // Subsequent editor saves must export xmlpng so the library's internal
+      // save→export path no longer writes SVG bytes into a .png attachment.
+      setLoadExportFormat("xmlpng");
       isDirtyRef.current = false;
     } finally {
       isSavingRef.current = false;
@@ -435,6 +439,13 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
             isDirtyRef.current = true;
           }}
           onExport={(data: EventExport) => {
+            // When a legacy SVG diagram is opened, react-drawio's internal
+            // save handler exports xmlsvg first. Ignore that and request a
+            // white-background xmlpng so the page preview stays a valid image.
+            if (!isPngDataUrl(data.data)) {
+              drawioRef.current?.exportDiagram({ ...DRAWIO_EXPORT_OPTIONS });
+              return;
+            }
             saveData(data.data)
               .then(() => {
                 if (pendingExitRef.current) {

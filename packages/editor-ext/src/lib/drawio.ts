@@ -253,6 +253,8 @@ export const Drawio = Node.create<DrawioOptions, DrawioStorage>({
       el.style.display = "block";
       el.style.maxWidth = "100%";
       el.style.borderRadius = "8px";
+      // Diagrams export with a white page; keep that surface in the editor preview.
+      el.style.backgroundColor = "#ffffff";
 
       let currentNode = node;
 

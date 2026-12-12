@@ -15,6 +15,7 @@ import {
   DRAWIO_EXPORT_OPTIONS,
   DRAWIO_PNG_FILE_NAME,
   getDrawioUrlParameters,
+  isPngDataUrl,
 } from "@/features/editor/components/drawio/drawio-embed-options";
 import {
   DrawIoEmbed,
@@ -187,6 +188,10 @@ export default function DrawioView(props: NodeViewProps) {
             isDirtyRef.current = true;
           }}
           onExport={(data: EventExport) => {
+            if (!isPngDataUrl(data.data)) {
+              drawioRef.current?.exportDiagram({ ...DRAWIO_EXPORT_OPTIONS });
+              return;
+            }
             const shouldClose = pendingExitRef.current;
             saveData(data.data, true)
               .then(() => {

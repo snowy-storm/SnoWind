@@ -23,6 +23,7 @@ import {
   DrawioLoadExportFormat,
   getDrawioLoadExportFormat,
   getDrawioUrlParameters,
+  isPngDataUrl,
   readBlobAsDataUrl,
 } from "@/features/editor/components/drawio/drawio-embed-options";
 import { dataUrlToFile } from "@/lib/utils";
@@ -122,6 +123,7 @@ export function DrawingDrawio({
           attachmentId: attachment.id,
         });
         setPreviewSrc(src);
+        setLoadExportFormat("xmlpng");
         isDirtyRef.current = false;
       } finally {
         isSavingRef.current = false;
@@ -236,6 +238,10 @@ export function DrawingDrawio({
             isDirtyRef.current = true;
           }}
           onExport={(data: EventExport) => {
+            if (!isPngDataUrl(data.data)) {
+              drawioRef.current?.exportDiagram({ ...DRAWIO_EXPORT_OPTIONS });
+              return;
+            }
             saveData(data.data)
               .then(() => {
                 if (pendingExitRef.current) {

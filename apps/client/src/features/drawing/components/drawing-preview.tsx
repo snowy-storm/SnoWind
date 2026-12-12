@@ -77,6 +77,7 @@ export function DrawingPreview({
               maxWidth: "100%",
               height: "auto",
               borderRadius: 8,
+              backgroundColor: "#ffffff",
               cursor: editable ? "pointer" : "default",
             }}
           />
