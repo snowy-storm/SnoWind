@@ -94,15 +94,16 @@ export class S3Driver implements StorageDriver {
 
   async copy(fromFilePath: string, toFilePath: string): Promise<void> {
     try {
-      if (await this.exists(fromFilePath)) {
-        await this.s3Client.send(
-          new CopyObjectCommand({
-            Bucket: this.config.bucket,
-            CopySource: `${this.config.bucket}/${fromFilePath}`,
-            Key: toFilePath,
-          }),
-        );
+      if (!(await this.exists(fromFilePath))) {
+        throw new Error(`Source file not found: ${fromFilePath}`);
       }
+      await this.s3Client.send(
+        new CopyObjectCommand({
+          Bucket: this.config.bucket,
+          CopySource: `${this.config.bucket}/${fromFilePath}`,
+          Key: toFilePath,
+        }),
+      );
     } catch (err) {
       throw new Error(`Failed to copy file: ${(err as Error).message}`);
     }

@@ -32,7 +32,10 @@ import {
   DRAWIO_EDITOR_CONFIGURATION,
   DRAWIO_EXPORT_OPTIONS,
   DRAWIO_PNG_FILE_NAME,
+  DrawioLoadExportFormat,
+  getDrawioLoadExportFormat,
   getDrawioUrlParameters,
+  readBlobAsDataUrl,
 } from "@/features/editor/components/drawio/drawio-embed-options";
 import { uploadFile } from "@/features/page/services/page-service.ts";
 import {
@@ -55,6 +58,8 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
   const setLightboxRequest = useSetAtom(lightboxRequestAtom);
   const [opened, { open, close }] = useDisclosure(false);
   const [initialXML, setInitialXML] = useState<string>("");
+  const [loadExportFormat, setLoadExportFormat] =
+    useState<DrawioLoadExportFormat>("xmlpng");
   const drawioRef = useRef<DrawIoEmbedRef>(null);
   const computedColorScheme = useComputedColorScheme();
   const isDirtyRef = useRef(false);
@@ -231,20 +236,22 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
         credentials: "include",
         cache: "no-store",
       });
+      if (!request.ok) {
+        throw new Error(`Failed to load diagram (${request.status})`);
+      }
       const blob = await request.blob();
-
-      const reader = new FileReader();
-      reader.readAsDataURL(blob);
-      reader.onloadend = () => {
-        const base64data = (reader.result || "") as string;
-        setInitialXML(base64data);
-      };
+      const contentType =
+        blob.type || request.headers.get("content-type") || "";
+      const format = getDrawioLoadExportFormat(editorState.src, contentType);
+      const dataUrl = await readBlobAsDataUrl(blob);
+      setLoadExportFormat(format);
+      setInitialXML(dataUrl);
+      isDirtyRef.current = false;
+      open();
     } catch (err) {
       console.error(err);
     } finally {
       setIsLoading(false);
-      isDirtyRef.current = false;
-      open();
     }
   }, [editorState?.src, open]);
 
@@ -408,7 +415,7 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
           xml={initialXML}
           baseUrl={getDrawioUrl() || undefined}
           autosave
-          exportFormat="xmlpng"
+          exportFormat={loadExportFormat}
           configuration={DRAWIO_EDITOR_CONFIGURATION}
           urlParameters={getDrawioUrlParameters(computedColorScheme, true)}
           onSave={(data: EventSave) => {

@@ -181,20 +181,22 @@ export function ExcalidrawMenu({ editor }: EditorMenuProps) {
         credentials: "include",
         cache: "no-store",
       });
+      if (!request.ok) {
+        throw new Error(`Failed to load drawing (${request.status})`);
+      }
 
       const { loadFromBlob } = await import("@excalidraw/excalidraw");
       const data = await loadFromBlob(await request.blob(), null, null);
       setExcalidrawData(data);
+      isDirtyRef.current = false;
+      isInitialLoadRef.current = true;
+      open();
     } catch (err) {
       console.error(err);
     } finally {
       setIsLoading(false);
-      isDirtyRef.current = false;
-      isInitialLoadRef.current = true;
-      open();
     }
   }, [editorState?.src, open]);
-
   const saveData = useCallback(async () => {
     if (!excalidrawAPI || isSavingRef.current) {
       return;

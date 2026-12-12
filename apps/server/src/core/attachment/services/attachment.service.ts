@@ -57,6 +57,7 @@ export class AttachmentService {
 
     let isUpdate = false;
     let attachmentId = null;
+    let previousFilePath: string | undefined;
 
     // passing attachmentId to allow for updating diagrams
     // instead of creating new files for each save
@@ -72,12 +73,12 @@ export class AttachmentService {
 
       if (
         existingAttachment.pageId !== pageId ||
-        existingAttachment.fileExt !== preparedFile.fileExtension ||
         existingAttachment.workspaceId !== workspaceId
       ) {
         throw new BadRequestException('File attachment does not match');
       }
       attachmentId = opts.attachmentId;
+      previousFilePath = existingAttachment.filePath;
       isUpdate = true;
     } else {
       attachmentId = uuid7();
@@ -99,11 +100,27 @@ export class AttachmentService {
       if (isUpdate) {
         attachment = await this.attachmentRepo.updateAttachment(
           {
+            filePath,
+            fileName: preparedFile.fileName,
+            fileExt: preparedFile.fileExtension,
+            mimeType: preparedFile.mimeType,
             fileSize: preparedFile.fileSize,
             updatedAt: new Date(),
           },
           attachmentId,
         );
+
+        // Drop the previous object when diagram format changes (e.g. svg → png).
+        if (previousFilePath && previousFilePath !== filePath) {
+          try {
+            await this.storageService.delete(previousFilePath);
+          } catch (err) {
+            this.logger.warn(
+              `Failed to delete previous attachment file ${previousFilePath}`,
+              err,
+            );
+          }
+        }
       } else {
         attachment = await this.saveAttachment({
           attachmentId,

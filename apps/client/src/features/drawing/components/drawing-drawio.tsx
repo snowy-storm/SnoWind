@@ -20,7 +20,10 @@ import {
   DRAWIO_EDITOR_CONFIGURATION,
   DRAWIO_EXPORT_OPTIONS,
   DRAWIO_PNG_FILE_NAME,
+  DrawioLoadExportFormat,
+  getDrawioLoadExportFormat,
   getDrawioUrlParameters,
+  readBlobAsDataUrl,
 } from "@/features/editor/components/drawio/drawio-embed-options";
 import { dataUrlToFile } from "@/lib/utils";
 import { IAttachment } from "@/features/attachments/types/attachment.types";
@@ -48,6 +51,8 @@ export function DrawingDrawio({
   const [editing, { open, close }] = useDisclosure(false);
   const drawioRef = useRef<DrawIoEmbedRef>(null);
   const [initialXML, setInitialXML] = useState<string>("");
+  const [loadExportFormat, setLoadExportFormat] =
+    useState<DrawioLoadExportFormat>("xmlpng");
   const [isOpening, setIsOpening] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const isDirtyRef = useRef(false);
@@ -67,6 +72,7 @@ export function DrawingDrawio({
 
     if (!previewSrc) {
       setInitialXML("");
+      setLoadExportFormat("xmlpng");
       open();
       return;
     }
@@ -77,19 +83,21 @@ export function DrawingDrawio({
         credentials: "include",
         cache: "no-store",
       });
+      if (!request.ok) {
+        throw new Error(`Failed to load diagram (${request.status})`);
+      }
       const blob = await request.blob();
-      const reader = new FileReader();
-      reader.readAsDataURL(blob);
-      reader.onloadend = () => {
-        setInitialXML((reader.result || "") as string);
-        setIsOpening(false);
-        open();
-      };
+      const contentType =
+        blob.type || request.headers.get("content-type") || "";
+      const format = getDrawioLoadExportFormat(previewSrc, contentType);
+      const dataUrl = await readBlobAsDataUrl(blob);
+      setLoadExportFormat(format);
+      setInitialXML(dataUrl);
+      open();
     } catch (err) {
       console.error(err);
-      setInitialXML("");
+    } finally {
       setIsOpening(false);
-      open();
     }
   }, [editable, open, previewSrc]);
 
@@ -216,7 +224,7 @@ export function DrawingDrawio({
           xml={initialXML}
           baseUrl={getDrawioUrl() || undefined}
           autosave
-          exportFormat="xmlpng"
+          exportFormat={loadExportFormat}
           configuration={DRAWIO_EDITOR_CONFIGURATION}
           urlParameters={getDrawioUrlParameters(computedColorScheme, false)}
           onSave={(data: EventSave) => {

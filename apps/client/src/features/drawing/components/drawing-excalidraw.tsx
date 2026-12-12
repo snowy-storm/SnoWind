@@ -94,14 +94,15 @@ export function DrawingExcalidraw({
         credentials: "include",
         cache: "no-store",
       });
+      if (!request.ok) {
+        throw new Error(`Failed to load drawing (${request.status})`);
+      }
       const { loadFromBlob } = await import("@excalidraw/excalidraw");
       const data = await loadFromBlob(await request.blob(), null, null);
       setExcalidrawData(data);
       open();
     } catch (err) {
       console.error(err);
-      setExcalidrawData(null);
-      open();
     } finally {
       setIsOpening(false);
     }

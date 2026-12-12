@@ -18,6 +18,37 @@ export const DRAWIO_EXPORT_OPTIONS = {
 
 export const DRAWIO_PNG_FILE_NAME = "diagram.drawio.png";
 
+export type DrawioLoadExportFormat = "xmlpng" | "xmlsvg";
+
+/** True when the stored diagram is SVG (legacy) rather than xmlpng. */
+export function isDrawioSvgSource(
+  src: string | null | undefined,
+  contentType?: string | null,
+): boolean {
+  const type = (contentType || "").toLowerCase();
+  if (type.includes("svg")) return true;
+  if (!src) return false;
+  const path = src.split("?")[0].toLowerCase();
+  return path.endsWith(".svg");
+}
+
+export function getDrawioLoadExportFormat(
+  src: string | null | undefined,
+  contentType?: string | null,
+): DrawioLoadExportFormat {
+  return isDrawioSvgSource(src, contentType) ? "xmlsvg" : "xmlpng";
+}
+
+export function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve((reader.result || "") as string);
+    reader.onerror = () =>
+      reject(reader.error || new Error("Failed to read diagram blob"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function getDrawioUrlParameters(
   colorScheme: string,
   saveAndExit: boolean,

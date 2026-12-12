@@ -31,7 +31,6 @@ import {
   createYdocFromJson,
   getAttachmentIds,
   getProsemirrorContent,
-  isAttachmentNode,
   removeMarkTypeFromDoc,
 } from '../../../common/helpers/prosemirror/utils';
 import {
@@ -59,6 +58,7 @@ import { markdownToHtml } from '@snowind/editor-ext';
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
+import { rewriteAttachmentsForDuplicate } from '../utils/rewrite-attachments-for-duplicate.util';
 
 @Injectable()
 export class PageService {
@@ -581,143 +581,177 @@ export class PageService {
       slugIdMap.set(entry.oldSlugId, entry);
     }
 
-    const attachmentMap = new Map<string, ICopyPageAttachment>();
-
-    const insertablePages: InsertablePage[] = await Promise.all(
-      pages.map(async (page) => {
-        const pageContent = getProsemirrorContent(page.content);
-        const pageFromMap = pageMap.get(page.id);
-
-        const doc = jsonToNode(pageContent);
-        const prosemirrorDoc = removeMarkTypeFromDoc(doc, 'comment');
-
-        const attachmentIds = getAttachmentIds(prosemirrorDoc.toJSON());
-
-        if (attachmentIds.length > 0) {
-          attachmentIds.forEach((attachmentId: string) => {
-            const newPageId = pageFromMap.newPageId;
-            const newAttachmentId = uuid7();
-            attachmentMap.set(attachmentId, {
-              newPageId: newPageId,
-              oldPageId: page.id,
-              oldAttachmentId: attachmentId,
-              newAttachmentId: newAttachmentId,
-            });
-
-            prosemirrorDoc.descendants((node: PMNode) => {
-              if (isAttachmentNode(node.type.name)) {
-                if (node.attrs.attachmentId === attachmentId) {
-                  //@ts-ignore
-                  node.attrs.attachmentId = newAttachmentId;
-
-                  if (node.attrs.src) {
-                    //@ts-ignore
-                    node.attrs.src = node.attrs.src.replace(
-                      attachmentId,
-                      newAttachmentId,
-                    );
-                  }
-                  if (node.attrs.src) {
-                    //@ts-ignore
-                    node.attrs.src = node.attrs.src.replace(
-                      attachmentId,
-                      newAttachmentId,
-                    );
-                  }
-                }
-              }
-            });
-          });
-        }
-
-        // Update internal page links in mention nodes
-        prosemirrorDoc.descendants((node: PMNode) => {
-          if (
-            node.type.name === 'mention' &&
-            node.attrs.entityType === 'page'
-          ) {
-            const referencedPageId = node.attrs.entityId;
-
-            // Check if the referenced page is within the pages being copied
-            if (referencedPageId && pageMap.has(referencedPageId)) {
-              const mappedPage = pageMap.get(referencedPageId);
-              //@ts-ignore
-              node.attrs.entityId = mappedPage.newPageId;
-              //@ts-ignore
-              node.attrs.slugId = mappedPage.newSlugId;
-            }
-          }
-
-          // Remap transclusion-reference source pages to their copies when
-          // the source page is also being duplicated in the same operation.
-          if (node.type.name === 'transclusionReference') {
-            const sourcePageId = node.attrs.sourcePageId;
-            if (sourcePageId && pageMap.has(sourcePageId)) {
-              const mappedPage = pageMap.get(sourcePageId);
-              //@ts-ignore
-              node.attrs.sourcePageId = mappedPage.newPageId;
-            }
-          }
-
-          // Update internal page links in link marks
-          for (const mark of node.marks) {
-            if (
-              mark.type.name === 'link' &&
-              mark.attrs.internal &&
-              mark.attrs.href
-            ) {
-              const match = mark.attrs.href.match(INTERNAL_LINK_REGEX);
-              if (match) {
-                const slugId = extractPageSlugId(match[5]);
-                if (slugId && slugIdMap.has(slugId)) {
-                  const mappedPage = slugIdMap.get(slugId);
-                  //@ts-ignore
-                  mark.attrs.href = mark.attrs.href.replace(
-                    slugId,
-                    mappedPage.newSlugId,
-                  );
-                }
-              }
-            }
-          }
+    // Collect attachment id mappings serially (first referencing page wins).
+    // Content is rewritten only for attachments that actually copy successfully.
+    const plannedAttachmentMap = new Map<string, ICopyPageAttachment>();
+    for (const page of pages) {
+      const pageFromMap = pageMap.get(page.id);
+      const pageContent = getProsemirrorContent(page.content);
+      const doc = jsonToNode(pageContent);
+      if (!doc) continue;
+      const cleanedDoc = removeMarkTypeFromDoc(doc, 'comment');
+      const attachmentIds = getAttachmentIds(cleanedDoc.toJSON());
+      for (const attachmentId of attachmentIds) {
+        if (plannedAttachmentMap.has(attachmentId)) continue;
+        plannedAttachmentMap.set(attachmentId, {
+          newPageId: pageFromMap.newPageId,
+          oldPageId: page.id,
+          oldAttachmentId: attachmentId,
+          newAttachmentId: uuid7(),
         });
+      }
+    }
 
-        const prosemirrorJson = prosemirrorDoc.toJSON();
+    const attachmentMap = new Map<string, ICopyPageAttachment>();
+    const attachmentsIds = Array.from(plannedAttachmentMap.keys());
+    if (attachmentsIds.length > 0) {
+      const attachments = await this.db
+        .selectFrom('attachments')
+        .selectAll()
+        .where('id', 'in', attachmentsIds)
+        .where('workspaceId', '=', rootPage.workspaceId)
+        .execute();
 
-        // Add "Copy of " prefix to the root page title only for duplicates in same space
-        let title = page.title;
-        if (isDuplicateInSameSpace && page.id === rootPage.id) {
-          const originalTitle = getPageTitle(page.title);
-          title = `Copy of ${originalTitle}`;
+      for (const attachment of attachments) {
+        const pageAttachment = plannedAttachmentMap.get(attachment.id);
+        if (!pageAttachment) continue;
+
+        const newAttachmentId = pageAttachment.newAttachmentId;
+        const newPageId = pageAttachment.newPageId;
+        const newPathFile = attachment.filePath
+          .split(attachment.id)
+          .join(newAttachmentId);
+
+        try {
+          await this.storageService.copy(attachment.filePath, newPathFile);
+          await this.db
+            .insertInto('attachments')
+            .values({
+              id: newAttachmentId,
+              type: attachment.type,
+              filePath: newPathFile,
+              fileName: attachment.fileName,
+              fileSize: attachment.fileSize,
+              mimeType: attachment.mimeType,
+              fileExt: attachment.fileExt,
+              creatorId: attachment.creatorId,
+              workspaceId: attachment.workspaceId,
+              pageId: newPageId,
+              spaceId: spaceId,
+            })
+            .execute();
+          attachmentMap.set(attachment.id, pageAttachment);
+        } catch (err) {
+          this.logger.error(
+            `Duplicate page: failed to copy attachment ${attachment.id}`,
+            err,
+          );
+        }
+      }
+    }
+
+    const insertablePages: InsertablePage[] = [];
+    for (const page of pages) {
+      const pageContent = getProsemirrorContent(page.content);
+      const pageFromMap = pageMap.get(page.id);
+
+      const doc = jsonToNode(pageContent);
+      if (!doc) {
+        continue;
+      }
+      const prosemirrorDoc = removeMarkTypeFromDoc(doc, 'comment');
+
+      // Update internal page links in mention nodes
+      prosemirrorDoc.descendants((node: PMNode) => {
+        if (
+          node.type.name === 'mention' &&
+          node.attrs.entityType === 'page'
+        ) {
+          const referencedPageId = node.attrs.entityId;
+
+          // Check if the referenced page is within the pages being copied
+          if (referencedPageId && pageMap.has(referencedPageId)) {
+            const mappedPage = pageMap.get(referencedPageId);
+            //@ts-ignore
+            node.attrs.entityId = mappedPage.newPageId;
+            //@ts-ignore
+            node.attrs.slugId = mappedPage.newSlugId;
+          }
         }
 
-        return {
-          id: pageFromMap.newPageId,
-          slugId: pageFromMap.newSlugId,
-          title: title,
-          icon: page.icon,
-          content: prosemirrorJson,
-          textContent: jsonToText(prosemirrorJson),
-          ydoc: createYdocFromJson(prosemirrorJson),
-          position: page.id === rootPage.id ? nextPosition : page.position,
-          spaceId: spaceId,
-          workspaceId: page.workspaceId,
-          creatorId: authUser.id,
-          lastUpdatedById: authUser.id,
-          isBase: page.isBase,
-          drawingType: page.drawingType,
-          fileType: page.fileType,
-          parentPageId:
-            page.id === rootPage.id
-              ? isDuplicateInSameSpace
-                ? rootPage.parentPageId
-                : null
-              : page.parentPageId
-                ? pageMap.get(page.parentPageId)?.newPageId
-                : null,
-        };
-      }),
-    );
+        // Remap transclusion-reference source pages to their copies when
+        // the source page is also being duplicated in the same operation.
+        if (node.type.name === 'transclusionReference') {
+          const sourcePageId = node.attrs.sourcePageId;
+          if (sourcePageId && pageMap.has(sourcePageId)) {
+            const mappedPage = pageMap.get(sourcePageId);
+            //@ts-ignore
+            node.attrs.sourcePageId = mappedPage.newPageId;
+          }
+        }
+
+        // Update internal page links in link marks
+        for (const mark of node.marks) {
+          if (
+            mark.type.name === 'link' &&
+            mark.attrs.internal &&
+            mark.attrs.href
+          ) {
+            const match = mark.attrs.href.match(INTERNAL_LINK_REGEX);
+            if (match) {
+              const slugId = extractPageSlugId(match[5]);
+              if (slugId && slugIdMap.has(slugId)) {
+                const mappedPage = slugIdMap.get(slugId);
+                //@ts-ignore
+                mark.attrs.href = mark.attrs.href.replace(
+                  slugId,
+                  mappedPage.newSlugId,
+                );
+              }
+            }
+          }
+        }
+      });
+
+      // Only rewrite attachment refs that were successfully copied.
+      const prosemirrorJson = rewriteAttachmentsForDuplicate(
+        prosemirrorDoc.toJSON(),
+        attachmentMap,
+      ) as Record<string, any>;
+
+      // Add "Copy of " prefix to the root page title only for duplicates in same space
+      let title = page.title;
+      if (isDuplicateInSameSpace && page.id === rootPage.id) {
+        const originalTitle = getPageTitle(page.title);
+        title = `Copy of ${originalTitle}`;
+      }
+
+      insertablePages.push({
+        id: pageFromMap.newPageId,
+        slugId: pageFromMap.newSlugId,
+        title: title,
+        icon: page.icon,
+        content: prosemirrorJson,
+        textContent: jsonToText(prosemirrorJson),
+        ydoc: createYdocFromJson(prosemirrorJson),
+        position: page.id === rootPage.id ? nextPosition : page.position,
+        spaceId: spaceId,
+        workspaceId: page.workspaceId,
+        creatorId: authUser.id,
+        lastUpdatedById: authUser.id,
+        isBase: page.isBase,
+        drawingType: page.drawingType,
+        fileType: page.fileType,
+        parentPageId:
+          page.id === rootPage.id
+            ? isDuplicateInSameSpace
+              ? rootPage.parentPageId
+              : null
+            : page.parentPageId
+              ? pageMap.get(page.parentPageId)?.newPageId
+              : null,
+      });
+    }
 
     await this.db.insertInto('pages').values(insertablePages).execute();
 
@@ -759,66 +793,6 @@ export class PageService {
       pageIds: insertedPageIds,
       workspaceId: authUser.workspaceId,
     });
-
-    //TODO: best to handle this in a queue
-    const attachmentsIds = Array.from(attachmentMap.keys());
-    if (attachmentsIds.length > 0) {
-      const attachments = await this.db
-        .selectFrom('attachments')
-        .selectAll()
-        .where('id', 'in', attachmentsIds)
-        .where('workspaceId', '=', rootPage.workspaceId)
-        .execute();
-
-      for (const attachment of attachments) {
-        try {
-          const pageAttachment = attachmentMap.get(attachment.id);
-
-          // make sure the copied attachment belongs to the page it was copied from
-          if (attachment.pageId !== pageAttachment.oldPageId) {
-            continue;
-          }
-
-          const newAttachmentId = pageAttachment.newAttachmentId;
-
-          const newPageId = pageAttachment.newPageId;
-
-          const newPathFile = attachment.filePath.replace(
-            attachment.id,
-            newAttachmentId,
-          );
-
-          try {
-            await this.storageService.copy(attachment.filePath, newPathFile);
-
-            await this.db
-              .insertInto('attachments')
-              .values({
-                id: newAttachmentId,
-                type: attachment.type,
-                filePath: newPathFile,
-                fileName: attachment.fileName,
-                fileSize: attachment.fileSize,
-                mimeType: attachment.mimeType,
-                fileExt: attachment.fileExt,
-                creatorId: attachment.creatorId,
-                workspaceId: attachment.workspaceId,
-                pageId: newPageId,
-                spaceId: spaceId,
-              })
-              .execute();
-          } catch (err) {
-            this.logger.error(
-              `Duplicate page: failed to copy attachment ${attachment.id}`,
-              err,
-            );
-            // Continue with other attachments even if one fails
-          }
-        } catch (err) {
-          this.logger.error(err);
-        }
-      }
-    }
 
     // Copy base tables (properties / rows / views) for duplicated base pages.
     try {
@@ -915,18 +889,10 @@ export class PageService {
           .execute();
 
         for (const attachment of fileAttachments) {
-          if (attachment.pageId !== source.id) continue;
           const newAttachmentId = uuid7();
-          attachmentMap.set(attachment.id, {
-            newPageId,
-            oldPageId: source.id,
-            oldAttachmentId: attachment.id,
-            newAttachmentId,
-          });
-          const newPathFile = attachment.filePath.replace(
-            attachment.id,
-            newAttachmentId,
-          );
+          const newPathFile = attachment.filePath
+            .split(attachment.id)
+            .join(newAttachmentId);
           try {
             await this.storageService.copy(attachment.filePath, newPathFile);
             await this.db
@@ -945,6 +911,12 @@ export class PageService {
                 spaceId,
               })
               .execute();
+            attachmentMap.set(attachment.id, {
+              newPageId,
+              oldPageId: source.id,
+              oldAttachmentId: attachment.id,
+              newAttachmentId,
+            });
           } catch (err) {
             this.logger.error(
               `Duplicate base: failed to copy file attachment ${attachment.id}`,

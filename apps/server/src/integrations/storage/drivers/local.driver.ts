@@ -51,12 +51,12 @@ export class LocalDriver implements StorageDriver {
 
   async copy(fromFilePath: string, toFilePath: string): Promise<void> {
     try {
+      if (!(await this.exists(fromFilePath))) {
+        throw new Error(`Source file not found: ${fromFilePath}`);
+      }
       const fromFullPath = this._fullPath(fromFilePath);
       const toFullPath = this._fullPath(toFilePath);
-
-      if (await this.exists(fromFilePath)) {
-        await fs.copy(fromFullPath, toFullPath);
-      }
+      await fs.copy(fromFullPath, toFullPath);
     } catch (err) {
       throw new Error(`Failed to copy file: ${(err as Error).message}`);
     }

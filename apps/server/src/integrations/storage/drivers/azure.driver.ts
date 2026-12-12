@@ -85,7 +85,7 @@ export class AzureDriver implements StorageDriver {
   async copy(fromFilePath: string, toFilePath: string): Promise<void> {
     try {
       if (!(await this.exists(fromFilePath))) {
-        return;
+        throw new Error(`Source file not found: ${fromFilePath}`);
       }
       const sourceUrl = await this.getSignedUrl(fromFilePath, 60);
       const dest = this.blockBlob(toFilePath);
